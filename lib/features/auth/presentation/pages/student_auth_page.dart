@@ -1,3 +1,4 @@
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_application_1/features/shop/presentation/pages/store_page.dart';
 
@@ -18,6 +19,7 @@ class _StudentAuthPageState extends State<StudentAuthPage> {
 
   bool _isRegistering = false;
   bool _passwordVisible = false;
+  bool _isLoading = false;
 
   @override
   void dispose() {
@@ -30,20 +32,98 @@ class _StudentAuthPageState extends State<StudentAuthPage> {
   }
 
   void _setMode(bool registering) {
-    if (_isRegistering == registering) return;
+    if (_isRegistering == registering || _isLoading) return;
     setState(() {
       _isRegistering = registering;
       _formKey.currentState?.reset();
     });
   }
 
-  void _submit() {
+  Future<void> _submit() async {
     FocusScope.of(context).unfocus();
     if (!_formKey.currentState!.validate()) return;
 
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute<void>(builder: (_) => const StorePage()),
-    );
+    setState(() => _isLoading = true);
+
+    try {
+      final email = _emailController.text.trim();
+      final password = _passwordController.text.trim();
+
+      if (_isRegistering) {
+        final credential = await FirebaseAuth.instance
+            .createUserWithEmailAndPassword(email: email, password: password);
+
+        final fullName = _nameController.text.trim();
+        if (fullName.isNotEmpty) {
+          await credential.user?.updateDisplayName(fullName);
+        }
+      } else {
+        await FirebaseAuth.instance.signInWithEmailAndPassword(
+          email: email,
+          password: password,
+        );
+      }
+
+      if (!mounted) return;
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute<void>(builder: (_) => const StorePage()),
+      );
+    } on FirebaseAuthException catch (e) {
+      if (!mounted) return;
+      final message = switch (e.code) {
+        'email-already-in-use' => 'អ៊ីមែលនេះត្រូវបានចុះឈ្មោះរួចហើយ។',
+        'invalid-email' => 'ទម្រង់អ៊ីមែលមិនត្រឹមត្រូវទេ។',
+        'weak-password' => 'លេខសម្ងាត់ខ្សោយពេក (ត្រូវមានយ៉ាងតិច ៦ ខ្ទង់)។',
+        'user-not-found' ||
+        'wrong-password' ||
+        'invalid-credential' =>
+          'អ៊ីមែល ឬលេខសម្ងាត់មិនត្រឹមត្រូវទេ។',
+        _ => e.message ?? 'ការតភ្ជាប់ Firebase Auth មានបញ្ហា។',
+      };
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(message),
+          backgroundColor: const Color(0xFFE05252),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
+    }
+  }
+
+  Future<void> _resetPassword() async {
+    final email = _emailController.text.trim();
+    if (email.isEmpty || !email.contains('@')) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('សូមបញ្ចូលអ៊ីមែលរបស់អ្នកជាមុនសិន ដើម្បីប្តូរលេខសម្ងាត់។'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    try {
+      await FirebaseAuth.instance.sendPasswordResetEmail(email: email);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('បានផ្ញើតំណភ្ជាប់ប្តូរលេខសម្ងាត់ទៅកាន់ $email រួចរាល់។'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } on FirebaseAuthException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.message ?? 'មិនអាចផ្ញើអ៊ីមែលប្តូរលេខសម្ងាត់បានទេ។'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
   }
 
   String? _required(String? value, String label) {
@@ -194,7 +274,7 @@ class _StudentAuthPageState extends State<StudentAuthPage> {
           Text(
             _isRegistering
                 ? 'Enter your student details to get started.'
-                : 'Enter your student ID or email to sign in.',
+                : 'Enter your email address to sign in.',
             style: const TextStyle(color: Color(0xFF7A869D), fontSize: 13),
           ),
           const SizedBox(height: 20),
@@ -221,32 +301,24 @@ class _StudentAuthPageState extends State<StudentAuthPage> {
                     validator: (value) => _required(value, 'Student ID'),
                   ),
                   const SizedBox(height: 14),
-                  _buildField(
-                    controller: _emailController,
-                    label: 'Email address',
-                    hint: 'you@example.com',
-                    icon: Icons.mail_outline_rounded,
-                    keyboardType: TextInputType.emailAddress,
-                    validator: (value) {
-                      final required = _required(value, 'Email');
-                      if (required != null) return required;
-                      if (!RegExp(
-                        r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
-                      ).hasMatch(value!.trim())) {
-                        return 'Enter a valid email address';
-                      }
-                      return null;
-                    },
-                  ),
-                ] else
-                  _buildField(
-                    controller: _emailController,
-                    label: 'Student ID or email',
-                    hint: 'Enter your student ID or email',
-                    icon: Icons.person_outline_rounded,
-                    validator: (value) =>
-                        _required(value, 'Student ID or email'),
-                  ),
+                ],
+                _buildField(
+                  controller: _emailController,
+                  label: 'Email address',
+                  hint: 'you@example.com',
+                  icon: Icons.mail_outline_rounded,
+                  keyboardType: TextInputType.emailAddress,
+                  validator: (value) {
+                    final required = _required(value, 'Email');
+                    if (required != null) return required;
+                    if (!RegExp(
+                      r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
+                    ).hasMatch(value!.trim())) {
+                      return 'Enter a valid email address';
+                    }
+                    return null;
+                  },
+                ),
                 const SizedBox(height: 14),
                 _buildField(
                   controller: _passwordController,
@@ -300,16 +372,7 @@ class _StudentAuthPageState extends State<StudentAuthPage> {
                   Align(
                     alignment: Alignment.centerRight,
                     child: TextButton(
-                      onPressed: () {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text(
-                              'Password recovery will be available when authentication is connected.',
-                            ),
-                            behavior: SnackBarBehavior.floating,
-                          ),
-                        );
-                      },
+                      onPressed: _isLoading ? null : _resetPassword,
                       style: TextButton.styleFrom(
                         foregroundColor: const Color(0xFF2E7D32),
                         padding: const EdgeInsets.symmetric(vertical: 8),
@@ -324,7 +387,7 @@ class _StudentAuthPageState extends State<StudentAuthPage> {
                 SizedBox(
                   height: 52,
                   child: FilledButton(
-                    onPressed: _submit,
+                    onPressed: _isLoading ? null : _submit,
                     style: FilledButton.styleFrom(
                       backgroundColor: const Color(0xFF2E7D32),
                       foregroundColor: Colors.white,
@@ -333,20 +396,29 @@ class _StudentAuthPageState extends State<StudentAuthPage> {
                       ),
                       elevation: 0,
                     ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Text(
-                          _isRegistering ? 'Create account' : 'Sign in',
-                          style: const TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
+                    child: _isLoading
+                        ? const SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.5,
+                              color: Colors.white,
+                            ),
+                          )
+                        : Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Text(
+                                _isRegistering ? 'Create account' : 'Sign in',
+                                style: const TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              const Icon(Icons.arrow_forward_rounded, size: 19),
+                            ],
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        const Icon(Icons.arrow_forward_rounded, size: 19),
-                      ],
-                    ),
                   ),
                 ),
               ],
@@ -364,7 +436,7 @@ class _StudentAuthPageState extends State<StudentAuthPage> {
                 style: const TextStyle(color: Color(0xFF7A869D), fontSize: 13),
               ),
               TextButton(
-                onPressed: () => _setMode(!_isRegistering),
+                onPressed: _isLoading ? null : () => _setMode(!_isRegistering),
                 style: TextButton.styleFrom(
                   foregroundColor: const Color(0xFF2E7D32),
                   padding: const EdgeInsets.only(left: 6),
